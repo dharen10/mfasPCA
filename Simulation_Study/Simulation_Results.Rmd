@@ -1,0 +1,327 @@
+---
+title: "Spatial Principal Component Analysis and Moran's I for Multivariate Functional Areal Data"
+subtitle: "Simulation results"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    theme: readable
+    code_folding: hide
+params:
+  run_dir: ""
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = TRUE,
+                     fig.align = "center", out.width = "100%")
+source("Reporting.R")
+
+# Leave the parameter empty to read the most recent simulation run, or
+# provide the path to a particular Results/run_... folder.
+run <- read_simulation(params$run_dir)
+report <- collect_report(run)
+table_dir <- file.path(run$directory, "Tables")
+figure_dir <- file.path(run$directory, "Figures")
+write_tables(report, table_dir)
+figures <- write_figures(report, figure_dir)
+writeLines(capture.output(sessionInfo()), file.path(run$directory, "Report_Session_Info.txt"))
+
+# The tables and figures below come from the same saved run.
+show_table <- function(name) {
+  tab <- report$tables[[name]]
+  if (is.null(tab) || !nrow(tab)) {
+    cat("Not available: the corresponding spatial design was not selected.\n\n")
+  } else {
+    cat('<div class="table-responsive">\n')
+    print(knitr::kable(tab, format = "html", digits = 4, row.names = FALSE,
+                       table.attr = 'class="table table-condensed"', escape = TRUE))
+    cat('\n</div>\n\n')
+  }
+}
+```
+
+This document reports newly generated simulation results, not the original numerical values printed in the manuscript. The estimation, data generation and permutation tests are completed by `run_simulation.R`; knitting this document reads their saved results and calculates summaries only. No estimator or permutation test is rerun. The Polish application is not included here.
+
+# Simulation settings
+
+```{r settings}
+s <- run$info$settings
+knitr::kable(data.frame(Setting = c("Run", "Replicates per configuration", "Permutations per fitted method",
+  "Significance level", "Seed", "Scenarios", "Spatial weights", "Designs", "rhoG", "rhoL", "Workers"),
+  Value = c(basename(run$directory), s$n_sim, s$n_perm, s$alpha, s$seed,
+            paste(s$scenarios, collapse = ", "), paste(s$weights, collapse = ", "),
+            paste(s$sizes, collapse = ", "), s$rhoG, s$rhoL, run$info$workers)),
+  row.names = FALSE)
+knitr::kable(report$coverage, caption = "Configurations included in this report", row.names = FALSE)
+```
+
+The manuscript uses 100 Monte Carlo replicates per configuration, 1,999 regional-row permutations per fitted method and dataset, and significance level 0.05. A smaller run is useful for checking the code and reporting workflow, but is not a substitute for the full Monte Carlo study. The displayed counts, proportions and summaries use the selected run's actual settings.
+
+Scenarios A, B and C represent interior-localised signals, boundary-localised signals and boundary-localised signals with a nonzero common mean. The larger design has 94 regions and 101 grid points; the smaller design has 16 regions and 17 grid points. W3 and W8 denote radial-distance and shared-boundary weights. Optional additional scenarios and weights, if selected, appear in the numerical tables as extensions rather than original manuscript settings. The two publication figures use only the manuscript configurations.
+
+The primary multivariate functional areal spatial principal component analysis (mfasPCA) uses fixed smoothing parameter 15 and strict 99% preliminary retention. STPCA denotes spatio-temporal principal component analysis; BIC denotes the Bayesian information criterion. The separate variable-wise functional areal spatial principal component analysis (fasPCA) uses the matched primary mfasPCA preliminary blocks.
+
+For finite replicate-level values, the Monte Carlo standard error (MCSE) is the sample standard deviation divided by the square root of the number of defined values. It is undefined with fewer than two values. Bracketed fractions `[n/N]` after a summary indicate that only `n` of the `N` requested replicates contribute. Unavailable numerical quantities are marked `NA`. Where an entire configuration was not selected, it does not appear in the tables. A failed or interrupted run must be completed before this report can be generated. Warnings recorded during fitting are counted above and retained in the saved replicate records.
+
+# Main manuscript results
+
+## Table 2. Regional-factor recovery
+
+Equal-budget recovery uses one component per sign, with the matched rank-aware projection criterion. The paired difference compares mfasPCA with fasPCA, not STPCA. The variable-wise score span instead retains one leading same-sign fasPCA score from each eligible variable. These are not equal budgets; realised counts and numerical ranks are documented in the supplementary tables and recovery records.
+
+```{r table2, results='asis'}
+show_table("Table2")
+```
+
+## Table 3. Functional loading accuracy, functional Moran accuracy and preliminary dimension
+
+The loading cosines C_G and C_L and within-window energies L_G and L_L concern the leading component of the respective sign. A missing sign makes a leading-component loading undefined. The multivariate Moran root mean squared error (RMSE) compares complete preliminary reconstructions to the latent oracle, after regional centring of both. The total preliminary dimension is a median, not a final spatial-component count.
+
+```{r table3, results='asis'}
+show_table("Table3")
+```
+
+## Figure 1. Paired accuracy differences
+
+mfasPCA minus STPCA (BIC), for the larger design under the selected manuscript scenarios and weights (`r s$n_sim` requested replicates per configuration). Rows show regional-factor recovery, loading cosine and within-window energy; columns show positive and negative components. RD and SB denote radial-distance and shared-boundary weights. Quartiles use R's type-7 convention; whiskers extend to the most extreme observations within 1.5 interquartile ranges. Points beyond the whiskers are displayed individually; black diamonds mark means. Panels in each row share a horizontal scale. Undefined paired observations are not drawn; the exact numbers of available pairs are given in Table S3 and in the saved boxplot statistics.
+
+```{r figure1, echo=FALSE, results='asis'}
+if (!is.null(figures$Figure1)) {
+  knitr::include_graphics(figures$Figure1)
+} else if (nrow(report$paired)) {
+  cat("PNG unavailable; the vector PDF is in the run's Figures folder.\n")
+} else {
+  cat("Not available: no larger-design manuscript configuration was selected.\n")
+}
+```
+
+## Figure 2. Functional Moran profiles
+
+Scenario B, larger design (`r s$n_sim` requested replicates per configuration). The top row is bivariate (variable 2 and the spatial lag of variable 3); the bottom row is multivariate. The fitted and oracle curves are centred across regions; the latent oracle includes the realised nuisance terms. The fitted profiles use complete preliminary reconstructions. Shading shows the pointwise empirical 2.5th to 97.5th percentiles across available replicates, not confidence bands. The common mean oracle uses the defined oracle values at each grid point. The exported numerical summaries record the number of defined fitted and oracle values at every point. In a one-replicate run the empirical ranges collapse to the observed profiles.
+
+```{r figure2, echo=FALSE, results='asis'}
+if (!is.null(figures$Figure2)) {
+  knitr::include_graphics(figures$Figure2)
+} else if (nrow(report$moran)) {
+  cat("PNG unavailable; the vector PDF is in the run's Figures folder.\n")
+} else {
+  cat("Not available: Scenario B of the larger design under W3 or W8 was not selected.\n")
+}
+```
+
+# Supplementary simulation results
+
+Sections S1–S7 concern the larger design. Section S8 concerns the smaller design. Section S9 uses whichever designs were selected. Table numbering follows the manuscript supplement; the layout uses configuration columns so the same code works with any selected subset.
+
+## S1. Preliminary representations and realised dimensions
+
+### Table S1. Retained mfasPCA dimensions by variable
+
+Median and range of the retained variable-wise coordinate counts. These are distinct from the smoothing-basis parameter and from the number of spatial components.
+
+```{r table-s1, results='asis'}
+show_table("S1")
+```
+
+### Table S2. Total preliminary coordinate dimensions
+
+Mean, median and range of the total number of preliminary coordinates. The counts do not imply equal approximation capacity or effective degrees of freedom.
+
+```{r table-s2, results='asis'}
+show_table("S2")
+```
+
+## S2. Paired accuracy and functional Moran evidence
+
+### Table S3. Paired accuracy differences: mfasPCA minus STPCA (BIC)
+
+Within-dataset differences are calculated before summarisation. Positive differences favour mfasPCA on recovery and loading measures; negative differences favour mfasPCA on RMSE. The percentiles describe the empirical distribution of differences, not a confidence interval for the mean.
+
+```{r table-s3, results='asis'}
+show_table("S3")
+```
+
+### Table S4. Functional Moran RMSE: mean (MCSE)
+
+RMSE is computed within each replicate before averaging. Both the fitted and latent oracle curves are centred across regions at each grid point. The bivariate index relates variable 2 to the spatial lag of variable 3.
+
+```{r table-s4, results='asis'}
+show_table("S4")
+```
+
+## S3. fasPCA budgets, ranks and individual-variable evidence
+
+### Table S5. Regional-factor recovery at common requested budgets
+
+The budget is total within each sign, not per variable. Rank-aware recovery uses the centred selected score span. The requested budget need not equal the realised number of scores or their numerical rank; the additional Recovery_Budget_Summary.csv and Recovery_Budgets.csv record these quantities. Recovery is zero for an empty selected span with a defined target.
+
+```{r table-s5, results='asis'}
+show_table("S5")
+```
+
+### Table S6. Paired recovery differences for one mfasPCA component against fasPCA
+
+The second contrast uses an unequal budget and compares joint recovery with collectively available separate-score information. Realised span counts and ranks are summarised using the actual replicates.
+
+```{r table-s6, results='asis'}
+show_table("S6")
+```
+
+### Table S7. Mean recovery by the leading same-sign fasPCA score for each variable
+
+The individual-variable results are descriptive, not a truth-selected comparator. For a defined target, an absent same-sign score gives zero recovery under the original zero-span convention.
+
+```{r table-s7, results='asis'}
+show_table("S7")
+```
+
+## S4. Sign-specific spectral concentration
+
+### Table S8. Sign-specific CPVE percentages and median count exceeding 99% signed mass
+
+The manuscript uses the term cumulative percentage of variance explained (CPVE) for this sign-specific spectral share, which is normalised by the complete same-sign spectrum of each method. It is neither ordinary functional variance explained nor oracle recovery. A budget beyond the available same-sign spectrum or an empty sign is undefined. The 99% rule strictly exceeds 99% of that sign's mass.
+
+```{r table-s8, results='asis'}
+show_table("S8")
+```
+
+## S5. Permutation inference and distinct selection outputs
+
+### Table S9. Formal full-spectrum omnibus evidence and Monte Carlo uncertainty
+
+Both signs use the complete returned eigenspectrum; Holm adjustment is across the two signs within each fitted method and dataset. The Wilson intervals describe Monte Carlo uncertainty in rejection frequencies, not calibrated Type-I error. Test-statistic magnitudes are method-specific and are not directly comparable.
+
+```{r table-s9, results='asis'}
+show_table("S9")
+```
+
+### Table S10. Paired differences in omnibus rejection indicators
+
+mfasPCA minus STPCA (BIC), using within-dataset differences in binary Holm-adjusted rejection decisions. These are not independently estimated proportions.
+
+```{r table-s10, results='asis'}
+show_table("S10")
+```
+
+### Table S11. Availability of componentwise and complete-tail diagnostics
+
+The numerical gate requires the specified rank bounds, sign-count invariance across permutations and verified STPCA centring. Complete tails sum all remaining same-sign magnitudes; the cap of 20 applies to starting ranks, not the summed spectrum. Withheld diagnostics are not non-rejections. Reasons, states and sign counts are in Diagnostic_Availability.csv.
+
+```{r table-s11, results='asis'}
+show_table("S11")
+```
+
+### Table S12. Original sequential selector: selected-count distributions
+
+This distinct selector uses raw p-values and stops at the first non-rejection within a sign, using observed-count-truncated tails and the original eligibility convention. The full count distribution is retained.
+
+```{r table-s12, results='asis'}
+show_table("S12")
+```
+
+### Table S13. Recovery and CPVE under the two distinct selection rules
+
+The original stopping selector and the strict 99% signed-mass rule may select different numbers of components. These are descriptive comparisons, not equal-budget results. A zero selected count yields zero recovery and zero CPVE for a nonempty sign; CPVE for an empty sign remains undefined under the saved implementation.
+
+```{r table-s13, results='asis'}
+show_table("S13")
+```
+
+## S6. Sensitivity to mfasPCA tuning
+
+### Table S14. mfasPCA tuning sensitivity: mean accuracy and median preliminary dimension
+
+The three specifications retain the same mfasPCA architecture. BIC is used for smoothing and, in the third specification, preliminary dimension selection. Final scores remain regularised.
+
+```{r table-s14, results='asis'}
+show_table("S14")
+```
+
+### Table S15. mfasPCA tuning sensitivity: mean sign-specific CPVE and median 99% counts
+
+The denominator is the complete same-sign eigenvalue-magnitude sum for the fitted method. Counts and concentration are descriptive.
+
+```{r table-s15, results='asis'}
+show_table("S15")
+```
+
+### Table S16. mfasPCA tuning sensitivity: omnibus decisions, stopping counts and diagnostic availability
+
+Omnibus rejections use two-sign Holm adjustment. The original stopping counts and rank-diagnostic availability remain separate quantities.
+
+```{r table-s16, results='asis'}
+show_table("S16")
+```
+
+## S7. Fixed-dimension STPCA comparison
+
+### Table S17. Fixed-dimension STPCA: recovery, loading measures and functional Moran RMSE
+
+The larger design uses 15 Fourier functions per variable. Entries are means with MCSEs in parentheses.
+
+```{r table-s17, results='asis'}
+show_table("S17")
+```
+
+### Table S18. Paired differences: primary mfasPCA minus fixed-dimension STPCA
+
+Differences are calculated within datasets and before rounding. Positive differences favour mfasPCA for recovery and loading measures; negative differences favour mfasPCA for RMSE.
+
+```{r table-s18, results='asis'}
+show_table("S18")
+```
+
+### Table S19. Fixed-dimension STPCA: omnibus rejection counts and Monte Carlo uncertainty
+
+The omnibus tests use the full-spectrum procedure. The actual rank-diagnostic availability is reported, rather than assuming the availability observed in the published simulation.
+
+```{r table-s19, results='asis'}
+show_table("S19")
+```
+
+## S8. Smaller design
+
+### Table S20. Smaller design: recovery, loading accuracy, functional Moran RMSE and preliminary dimensions
+
+The smaller design has 16 regions and 17 grid points; fixed STPCA uses nine Fourier functions per variable. Accuracy is reported as mean (MCSE), preliminary dimension as a median.
+
+```{r table-s20, results='asis'}
+show_table("S20")
+```
+
+### Table S21. Smaller design: permutation diagnostics and original sequential selection
+
+Each pair lists positive then negative rejection counts with their denominators. Componentwise and complete-tail counts refer to datasets with at least one Holm rejection in that sign and family, conditional on the numerical gate; a numerically available sign with no eligible ranks has no rejected rank. A withheld family is not counted as a non-rejection. Stopping columns give median [minimum, maximum] and the count of zero selections.
+
+```{r table-s21, results='asis'}
+show_table("S21")
+```
+
+## S9. Post hoc diagnostics of generating-factor association
+
+### Table S22. Generating negative regional factor: mean Moran association and standardised negative departure
+
+The factor-level diagnostic uses the saved centred negative generating factor and the globally normalised symmetric spatial matrix. The reference mean is -1/(n-1). The standardised departure D_L is the reference mean minus the observed index, divided by its conditional randomisation standard deviation calculated from the analytical moments of Moran's I (Cliff and Ord, 1981). It is undefined if the variance is zero to numerical precision. These post hoc descriptive diagnostics do not require further model fitting or permutations and are not tests of inferential calibration.
+
+```{r table-s22, results='asis'}
+show_table("S22")
+```
+
+# Saved outputs
+
+The numbered tables are written to the `Tables/` folder within the selected run. Additional files give recovery-budget details, the variable-wise score spans, diagnostic availability, factor diagnostics and configuration coverage. `Figures/` contains vector PDFs, high-resolution PNGs where supported, and the numerical figure inputs. Re-knitting the report for the same run replaces these report outputs; the original simulation RDS files are not modified.
+
+The original RDS records preserve the full-precision evaluated quantities, with fitted-method and replicate identities. The CSV files for numbered tables retain the display precision of the report; calculations use the original unrounded values.
+
+# Reference
+
+Cliff, A. D. and Ord, J. K. (1981). *Spatial Processes: Models & Applications*. Pion, London.
+
+# Software information
+
+The simulation R session is recorded in the selected run's `Session_Info.txt`, with worker information in `Worker_Sessions.rds` for parallel runs. The reporting session is shown below.
+
+```{r session}
+sessionInfo()
+```

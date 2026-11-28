@@ -1,0 +1,636 @@
+---
+title: "Spatial functional analysis of Polish socioeconomic indicators"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+# Send the HTML to the selected weight's results folder when using RStudio Knit.
+knit: |-
+  (function(inputFile, encoding) {
+    source(file.path(dirname(inputFile), "Render_Report.R"), local = TRUE)
+    render_polish_report(inputFile, encoding = encoding)
+  })
+params:
+  # Spatial weights (choose one):
+  # 1: Standard k-nearest neighbours (k = 4)
+  # 2: Symmetric k-nearest neighbours (k = 4)
+  # 3: Radial distance (mean + sample SD of lower-triangular distances)
+  # 4: Power distance (alpha = 2)
+  # 5: Exponential distance (alpha = 2, distances scaled by their mean)
+  # 6: Double-power distance (k = 3, same radius as W3)
+  # 7: Rook contiguity
+  # 8: Shared-boundary length (row-standardised)
+  # 9: Combined inverse-distance and shared-boundary weights (row-standardised)
+  weight: 3
+  n_perm: 9999
+  seed: 7380
+---
+
+This analysis compares multivariate functional areal spatial principal component
+analysis (mfasPCA), spatio-temporal principal component analysis (STPCA) and
+separate univariate fasPCA fits for 12 socioeconomic indicators observed in 16
+Polish regions from 2002 to 2018. The data are those analysed by Krzyśko et al.
+(2024). Radial-distance and shared-boundary weights are the main specifications
+considered in the accompanying article.
+
+Choose a weight in `params` at the top of this document, save and click Knit
+in RStudio. Only that weight is analysed. To analyse several weights, source
+`run_application.R`. Both routes save the report and numerical results in
+`Results/W<weight>/`. The default permutation count and seed correspond to the
+reported application. A smaller permutation count can be used to check execution,
+but its p-values are not those of the reported analysis.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(error = FALSE, cache = FALSE, message = FALSE,
+                      warning = TRUE, fig.align = "center",
+                      fig.width = 8, fig.height = 4)
+
+packages <- c("fda", "ggplot2", "ggthemes", "sf", "dplyr", "funData",
+              "refund", "MFPCA", "mgcv", "ade4", "knitr", "rmarkdown",
+              "ggrepel", "patchwork")
+missing_packages <- packages[!vapply(packages, requireNamespace,
+                                     logical(1), quietly = TRUE)]
+if (length(missing_packages))
+  stop("Install the following R packages before knitting: ",
+       paste(missing_packages, collapse = ", "))
+
+# Keep the original estimator and comparator package attachment order.
+source("Functions.R", local = knitr::knit_global())
+source("STPCA.R", local = knitr::knit_global())
+source("Spatial_Weights.R", local = knitr::knit_global())
+source("Permutation_Tests.R", local = knitr::knit_global())
+source("Functional_Moran.R", local = knitr::knit_global())
+source("Components.R", local = knitr::knit_global())
+source("Sensitivity.R", local = knitr::knit_global())
+source("Reporting.R", local = knitr::knit_global())
+
+# Compare numerical quantities without requiring identical dimnames.
+check_equal <- function(actual, expected, label) {
+  stopifnot(identical(dim(actual), dim(expected)), length(actual) == length(expected))
+  difference <- abs(as.numeric(actual) - as.numeric(expected))
+  if (any(!is.finite(difference)) ||
+      any(difference > 1e-10 + 1e-8 * abs(as.numeric(expected))))
+    stop("Numerical agreement check failed: ", label)
+  invisible(TRUE)
+}
+```
+
+# Data and analysis settings
+
+```{r settings}
+# The weight number refers to the definitions listed above.
+.rt_scalar(params$weight, "weight", 1, 9, integer = TRUE)
+.rt_scalar(params$n_perm, "n_perm", 1, .Machine$integer.max, integer = TRUE)
+.rt_scalar(params$seed, "seed", 0, .Machine$integer.max, integer = TRUE)
+weight <- as.integer(params$weight)
+n_perm <- as.integer(params$n_perm)
+seed <- as.integer(params$seed)
+alpha <- 0.05
+weight_tag <- paste0("W", weight)
+weight_label <- weight_labels[weight]
+
+# Baseline specifications for the Polish application.
+retention <- 0.99
+nbasis <- 15L
+K_fourier <- 5L
+moran_pair <- c(1L, 6L)  # Population density and neighbouring forestry and logging.
+years <- 2002:2018
+
+knitr::kable(data.frame(Setting = c("Spatial weight", "Permutations", "Seed",
+  "Significance level", "Preliminary retention", "Smoothing basis setting",
+  "Fourier functions per indicator"),
+  Value = c(paste(weight_tag, weight_label), n_perm, seed, alpha,
+            retention, nbasis, K_fourier)), caption = "Analysis settings")
+```
+
+The nine weight constructions are available with their original parameter values.
+For radial-distance weights, the radius is the mean plus one sample standard
+deviation of the lower-triangular distances in the supplied matrix. The same
+radius is used for the double-power construction. The original distance entries
+are retained unchanged, including the asymmetric Lubuskie–Zachodniopomorskie
+pair. The constructed proximity matrix is symmetrised and divided by its total
+weight for spatial eigenanalysis. Functional Moran statistics instead use
+row-standardised weights.
+
+```{r weight_definitions}
+knitr::kable(data.frame(Weight = paste0("W", seq_along(weight_labels)),
+  Construction = weight_labels), caption = "Available spatial weight matrices")
+```
+
+```{r data_preparation}
+load("Data/data_PL.RData")
+load("Data/dist_PL.RData")
+load("Data/boundary_PL.RData")
+
+indicator_names <- c(
+  "Population per km\u00b2", "Students per 10,000 inhabitants",
+  "Libraries per 1,000 inhabitants", "Production sales of industry, total per capita",
+  "Retail sales of goods per capita", "Forestry and logging", "Regional income",
+  "Regional expenditure",
+  "Targeted grants received from the state budget for indigenous tasks per km\u00b2",
+  "Fees and impact on the fund for environmental protection and water management",
+  "Communal waste-water treatment plants", "Devastated and degraded land, remediated and developed")
+short_names <- c("Population density", "Students", "Libraries", "Industrial sales",
+  "Retail sales", "Forestry and logging", "Regional income", "Regional expenditure",
+  "Targeted grants", "Environmental fund fees", "Waste-water treatment plants",
+  "Remediated land")
+
+# Each data matrix has years in rows and regions in columns.
+regions <- trimws(as.character(colnames(data_PL[[1L]])))
+stopifnot(length(data_PL) == 12L, length(regions) == 16L,
+          !anyNA(regions), all(nzchar(regions)), !anyDuplicated(regions))
+for (j in seq_along(data_PL)) {
+  stopifnot(identical(dim(data_PL[[j]]), c(17L, 16L)),
+            all(is.finite(data_PL[[j]])),
+            identical(trimws(as.character(colnames(data_PL[[j]]))), regions),
+            all(apply(data_PL[[j]], 1L, function(x) diff(range(x))) > 0))
+}
+# Check distances and shared-boundary lengths between distinct regions.
+# The original boundary matrix has NA diagonal entries.
+stopifnot(
+  identical(dim(dist_PL), c(16L, 16L)),
+  identical(dim(boundary_PL), c(16L, 16L)),
+  all(is.finite(dist_PL)),
+  all(is.finite(boundary_PL[row(boundary_PL) != col(boundary_PL)]))
+)
+
+# Verify regional order where the supplied matrices carry labels.
+for (M in list(dist_PL, boundary_PL)) {
+  plm_check_labels(rownames(M), regions, "Proximity matrix rows")
+  plm_check_labels(colnames(M), regions, "Proximity matrix columns")
+}
+
+# Rescale each indicator and year across regions to [1, 7].
+data <- data_rang(data_PL)
+stopifnot(all(vapply(data, function(M) all(is.finite(M)), logical(1))))
+# Construct and centre Fourier coefficients on the original half-step grid.
+A <- matrix_A(data, K = K_fourier)
+A <- scale(A, scale = FALSE)
+# The original mfasPCA grid uses integer indices for the observed years.
+dataFUN <- lapply(data, function(M) funData(argvals = seq_len(nrow(M)), X = t(M)))
+XS <- multiFunData(do.call("list", dataFUN))
+W <- build_W(weight, dist_PL, boundary_PL)
+W_row <- plm_row_weights(W, length(regions), regions)
+```
+
+Interpretation concerns annually rescaled regional profiles, not changes in the
+original measurement units.
+
+# mfasPCA and STPCA estimation
+
+For each indicator, mfasPCA fits a reference to the spatially weighted
+observations, subtracts this reference from the original observations, and
+estimates a smoothed second-moment matrix. The preliminary eigenfunctions are
+obtained using trapezoidal quadrature. The smallest dimension whose cumulative
+positive eigenvalue share strictly exceeds 99% is retained. The spatial
+quadratic form is constructed from the stacked regularised scores without
+further empirical centring.
+
+STPCA uses five Fourier functions per indicator and centres the coefficients
+across regions before its spatial eigenanalysis.
+
+```{r estimation}
+# Return the complete baseline spectrum, as in the original application.
+J_requested <- 41L
+CM <- mfasPCA(XS, W, J = J_requested, fit = TRUE)
+p_j <- as.integer(CM$MaxP)
+p_total <- sum(p_j)
+stopifnot(length(p_j) == length(XS), ncol(CM$X) == p_total,
+          length(CM$values) == p_total, all(is.finite(CM$values)))
+W_sym <- (W + t(W)) / 2
+W_sym <- W_sym / sum(W_sym)
+check_equal(CM$W_used, W_sym, "mfasPCA analysis weights")
+check_equal(CM$scores, CM$X %*% CM$vectors, "mfasPCA scores")
+
+C_mat <- matrix_Moran(A, W)
+ST <- eigen(C_mat)
+stopifnot(ncol(A) == length(XS) * K_fourier,
+          length(ST$values) == ncol(A), all(is.finite(ST$values)))
+
+preliminary_dimensions <- data.frame(variable = seq_along(XS),
+  indicator = indicator_names, p_j = p_j, Fourier_dimension = K_fourier)
+knitr::kable(preliminary_dimensions, caption = "Preliminary dimensions by indicator")
+knitr::kable(data.frame(Method = c("mfasPCA", "STPCA"),
+  Coordinates = c(p_total, ncol(A))), caption = "Total preliminary dimensions")
+```
+
+# Sign-specific spectral concentration
+
+Spatial eigenvalues are signed quadratic-form values. For each sign, the
+spectral percentages are calculated relative to the sum of magnitudes of all
+eigenvalues of that sign. They do not represent ordinary functional variance
+explained. The descriptive comparison uses up to the first two components
+within each sign.
+
+```{r spectral_concentration}
+# The complete same-sign spectrum is used, without the rank-test tolerance.
+spectra <- rbind(signed_spectrum(CM, "mfasPCA"),
+                 signed_spectrum(ST, "STPCA"))
+cp_two <- function(values, side) {
+  a <- if (side == "positive") values[values > 0] else abs(values[values < 0])
+  if (!length(a)) return(NA_real_)
+  a <- sort(a, decreasing = TRUE)
+  100 * sum(head(a, 2L)) / sum(a)
+}
+# Keep the original percentage calculation for the baseline when two ranks exist.
+baseline_cp <- function(side, values, spatial_matrix = NULL) {
+  n_sign <- if (side == "positive") sum(values > 0) else sum(values < 0)
+  if (n_sign < 2L) return(cp_two(values, side))
+  sign_arg <- if (side == "positive") "plus" else "minus"
+  tab <- if (!is.null(spatial_matrix)) matrix_M(spatial_matrix, K = 2, param = sign_arg) else
+    matrix_M_F(values, K = 2, param = sign_arg)
+  check_equal(as.numeric(tab[2L, "Cumulative"]), cp_two(values, side),
+              "first two same-sign spectral shares")
+  as.numeric(tab[2L, "Cumulative"])
+}
+spectral_summary <- data.frame(method = c("mfasPCA", "STPCA"),
+  CP2_positive = c(baseline_cp("positive", CM$values),
+                   baseline_cp("positive", ST$values, C_mat)),
+  CP2_negative = c(baseline_cp("negative", CM$values),
+                   baseline_cp("negative", ST$values, C_mat)))
+knitr::kable(spectral_summary, digits = 4,
+             caption = "Cumulative spectral percentages by sign")
+```
+
+# Eigenvalue-based permutation inference
+
+The fitted reference, bases, selected dimensions, score values and spatial
+weights remain fixed. Each permutation reassigns entire regional rows of the
+mfasPCA score matrix or the centred STPCA coefficient matrix. The omnibus
+statistics sum all positive eigenvalues or all negative magnitudes. The
+Monte Carlo p-value is $(1+\#\{T_b\geq T_0\})/(B+1)$, and Holm adjustment is
+applied across the two signs separately for each method.
+
+Componentwise and complete-tail diagnostics use separate Holm adjustments
+within each sign. Complete tails include all remaining same-sign magnitudes,
+including values below the numerical eligibility tolerance. Every eligible
+starting rank is assessed, with no first-non-rejection stopping rule.
+Rank diagnostics are withheld when the eligible sign counts or rank bound
+fail their numerical checks. These are conditional score-label randomisation
+diagnostics, not tests of individual population eigenvalues.
+
+```{r permutation_tests}
+# Preserve the original sequence of random draws: mfasPCA first, then STPCA.
+set.seed(seed)
+mfa_test <- fspca_randtest(XS, W, J = p_total, nperm = n_perm,
+  alpha = alpha, use_fast = TRUE, use_rspec = FALSE, rank_failure = "return")
+st_test <- stpca_randtest(A, W, K = ncol(A), nperm = n_perm,
+  alpha = alpha, rank_failure = "return")
+
+# The observed fit made by the test must agree with the descriptive fit.
+test_fit <- mfa_test$provenance$observed_fit
+stopifnot(identical(as.integer(test_fit$MaxP), p_j))
+check_equal(test_fit$X, CM$X, "baseline preliminary scores")
+check_equal(test_fit$values, CM$values, "baseline spatial spectrum")
+check_equal(test_fit$W_used, CM$W_used, "baseline processed weights")
+check_equal(as.numeric(mfa_test$global_pos$obs), sum(CM$values[CM$values >= 0]),
+            "baseline positive omnibus statistic")
+check_equal(as.numeric(mfa_test$global_neg$obs), sum(abs(CM$values[CM$values < 0])),
+            "baseline negative omnibus statistic")
+check_equal(st_test$observed_spectrum, ST$values, "STPCA spatial spectrum")
+
+# Retain the actual baseline mfasPCA permutations for the sensitivity fits.
+P_shared <- mfa_test$permutation_indices
+stopifnot(identical(dim(P_shared), c(length(regions), n_perm)),
+          identical(dim(st_test$permutation_indices), dim(P_shared)))
+
+# Report rejected ranks, distinguishing unavailable families and absent signs.
+rejected_ranks <- function(test, side, family) {
+  if (!isTRUE(test$rank_status$available)) return("Unavailable")
+  z <- if (family == "componentwise")
+    test$per_eigen[test$per_eigen$sign == side, , drop = FALSE] else
+      test$complete_tail[[side]]
+  if (!nrow(z)) return("No eligible ranks")
+  z <- z[z$reject, , drop = FALSE]
+  if (!nrow(z)) return("None")
+  z <- z[order(z$rank), , drop = FALSE]
+  paste(sprintf("%s%d (%.4f)", if (side == "positive") "+" else "-",
+                z$rank, z$p_holm), collapse = "; ")
+}
+permutation_summary <- function(test, label) {
+  z <- test$omnibus_table
+  z$method <- label
+  z$eligible_ranks <- unname(test$rank_status$observed_counts[z$sign])
+  z$rank_status <- test$rank_status$state
+  z$rank_reason <- test$rank_status$reason
+  z$componentwise <- vapply(z$sign, function(s)
+    rejected_ranks(test, s, "componentwise"), "")
+  z$complete_tail <- vapply(z$sign, function(s)
+    rejected_ranks(test, s, "complete_tail"), "")
+  z
+}
+omnibus <- rbind(permutation_summary(mfa_test, "mfasPCA"),
+                 permutation_summary(st_test, "STPCA"))
+# Join the spectral summaries to the test results by method and sign.
+baseline_summary <- omnibus
+baseline_summary$CP2 <- ifelse(baseline_summary$sign == "positive",
+  spectral_summary$CP2_positive[match(baseline_summary$method, spectral_summary$method)],
+  spectral_summary$CP2_negative[match(baseline_summary$method, spectral_summary$method)])
+knitr::kable(baseline_summary[, c("method", "sign", "CP2", "p_raw",
+  "p_cross_sign_Holm", "componentwise", "complete_tail")], digits = 4,
+  caption = "Spectral concentration and permutation evidence")
+knitr::kable(baseline_summary[, c("method", "sign", "eligible_ranks",
+  "rank_status", "rank_reason")], caption = "Availability of rank diagnostics")
+```
+
+The permutation p-value spacing is `r format(1 / (n_perm + 1), scientific = FALSE)`.
+Numerical availability does not establish inferential calibration. Exchangeability
+of the original curves alone does not imply exchangeability of the fitted
+score rows when their representation depends on the spatial weights.
+
+<details><summary>Complete rank-specific results</summary>
+
+```{r rank_details, results='asis'}
+for (method in c("mfasPCA", "STPCA")) {
+  test <- if (method == "mfasPCA") mfa_test else st_test
+  if (!isTRUE(test$rank_status$available)) {
+    cat("\n\n", method, ": ", test$rank_status$reason, "\n\n", sep = "")
+    next
+  }
+  cat("\n\n")
+  print(knitr::kable(test$per_eigen[, c("sign", "rank", "eigen", "p_perm",
+    "p_holm", "reject")], digits = 6, caption = paste(method, "componentwise diagnostics")))
+  cat("\n\n")
+  print(knitr::kable(do.call(rbind, test$complete_tail)[, c("sign", "rank", "Z_obs",
+    "p_perm", "p_holm", "reject")], digits = 6,
+    caption = paste(method, "complete-tail diagnostics")))
+  cat("\n\n")
+}
+```
+
+</details>
+
+# Sensitivity to preliminary retention and smoothing
+
+The baseline uses retention threshold 0.99 and smoothing basis setting 15.
+The four alternatives change either the retention threshold (0.95 or 0.999)
+or the smoothing setting (12 or 10). Each alternative refits the original
+weight-dependent preliminary representation. The permutation indices from the
+baseline mfasPCA analysis are reused; STPCA is not retuned.
+
+```{r sensitivity}
+# Verify that the local tuning function reproduces the authoritative baseline.
+validation_fit <- fit_sensitivity(XS, W, pve = retention, nbasis = nbasis)
+stopifnot(identical(as.integer(validation_fit$fit$MaxP), p_j))
+for (nm in c("X", "values", "vectors", "scores", "W_used"))
+  check_equal(validation_fit$fit[[nm]], CM[[nm]], paste("Baseline tuning check", nm))
+check_equal(unlist(lapply(validation_fit$fit$fit, function(x) x@X)),
+            unlist(lapply(CM$fit, function(x) x@X)), "baseline tuning fitted curves")
+
+settings <- data.frame(setting = c("baseline", "retention_095", "retention_0999",
+  "smoothing_12", "smoothing_10"),
+  eta = c(0.99, 0.95, 0.999, 0.99, 0.99), nbasis = c(15L, 15L, 15L, 12L, 10L))
+sensitivity_fits <- list(baseline = CM)
+sensitivity_tests <- list(baseline = mfa_test)
+retention_checks <- list(baseline = validation_fit$retention)
+for (i in 2:nrow(settings)) {
+  setting <- settings$setting[i]
+  result <- fit_sensitivity(XS, W, pve = settings$eta[i], nbasis = settings$nbasis[i])
+  fit_i <- result$fit
+  check_equal(fit_i$W_used, CM$W_used, "sensitivity analysis weights")
+  test_i <- fspca_randtest(XS, W, J = length(fit_i$values), nperm = n_perm,
+    alpha = alpha, use_fast = TRUE, use_rspec = FALSE, perms = P_shared,
+    rank_failure = "return", observed_fit = fit_i)
+  stopifnot(identical(unname(test_i$permutation_indices), unname(P_shared)))
+  sensitivity_fits[[setting]] <- fit_i
+  sensitivity_tests[[setting]] <- test_i
+  retention_checks[[setting]] <- result$retention
+}
+
+sensitivity_summary <- do.call(rbind, lapply(seq_len(nrow(settings)), function(i) {
+  name <- settings$setting[i]
+  fit <- sensitivity_fits[[name]]
+  test <- sensitivity_tests[[name]]
+  om <- test$omnibus_table
+  data.frame(setting = name, eta = settings$eta[i], nbasis = settings$nbasis[i],
+    p = sum(fit$MaxP), p_j = paste(fit$MaxP, collapse = ", "),
+    CP2_positive = cp_two(fit$values, "positive"),
+    CP2_negative = cp_two(fit$values, "negative"),
+    p_positive_Holm = om$p_cross_sign_Holm[om$sign == "positive"],
+    p_negative_Holm = om$p_cross_sign_Holm[om$sign == "negative"],
+    componentwise_positive = rejected_ranks(test, "positive", "componentwise"),
+    componentwise_negative = rejected_ranks(test, "negative", "componentwise"),
+    complete_tail_positive = rejected_ranks(test, "positive", "complete_tail"),
+    complete_tail_negative = rejected_ranks(test, "negative", "complete_tail"),
+    rank_status = test$rank_status$state)
+}))
+knitr::kable(sensitivity_summary[, c("eta", "nbasis", "p", "CP2_positive",
+  "CP2_negative", "p_positive_Holm", "p_negative_Holm")], digits = 4,
+  caption = "Sensitivity of preliminary dimensions, spectral shares and omnibus tests")
+knitr::kable(sensitivity_summary[, c("eta", "nbasis", "p_j")],
+             caption = "Indicator-specific preliminary dimensions")
+knitr::kable(sensitivity_summary[, c("eta", "nbasis", "componentwise_positive",
+  "componentwise_negative", "complete_tail_positive", "complete_tail_negative", "rank_status")],
+  caption = "Sensitivity of rank-specific diagnostics")
+```
+
+# Separate univariate fasPCA analyses
+
+Each indicator is fitted separately using the same observations, weights,
+reference estimation and preliminary retention as the joint mfasPCA fit.
+Separate analyses exclude the between-indicator blocks of the joint spatial
+quadratic form. The signed eigenvalue counts below are descriptive and use
+an absolute numerical-zero tolerance of $10^{-12}$; the spectral shares use
+the complete same-sign eigenvalue magnitudes.
+
+```{r univariate_fits}
+univariate_fits <- vector("list", length(XS))
+univariate_rows <- vector("list", length(XS))
+for (j in seq_along(XS)) {
+  one_variable <- multiFunData(list(XS[[j]]))
+  # J = Inf requests all retained components; the estimator sets J to p_j.
+  fit_j <- withCallingHandlers(mfasPCA(one_variable, W, J = Inf, fit = TRUE),
+    warning = function(w) {
+      if (!grepl("^Function mfasPCA: total number of univariate basis functions is smaller than given J",
+                 conditionMessage(w))) stop("Unexpected univariate fit warning: ", conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+  stopifnot(length(fit_j$MaxP) == 1L, length(fit_j$values) == p_j[j],
+            all(is.finite(fit_j$values)))
+  check_equal(fit_j$X, CM$mylistX[[j]], "separate and joint preliminary scores")
+  check_equal(fit_j$Function_proj[[1L]]@X, CM$Function_proj[[j]]@X,
+              "separate and joint preliminary bases")
+  check_equal(fit_j$W_used, CM$W_used, "separate and joint analysis weights")
+  check_equal(fit_j$values, .get_lambda_Z(fit_j$X, fit_j$W_used,
+              length(fit_j$values), use_rspec = FALSE), "univariate spectrum")
+  check_equal(fit_j$scores, fit_j$X %*% fit_j$vectors, "univariate scores")
+  check_equal(fit_j$functions[[1L]]@X,
+              t(fit_j$vectors) %*% fit_j$Function_proj[[1L]]@X, "univariate loadings")
+  check_equal(fit_j$fit[[1L]]@X,
+              sweep(fit_j$scores %*% fit_j$functions[[1L]]@X, 2L,
+                    as.numeric(fit_j$meanFunction[[1L]]@X), "+"), "univariate fitted curves")
+  v <- fit_j$values
+  univariate_fits[[j]] <- fit_j
+  univariate_rows[[j]] <- data.frame(variable = j, indicator = indicator_names[j],
+    p_j = p_j[j], positive = sum(v > 1e-12), negative = sum(v < -1e-12),
+    numerical_zero = sum(abs(v) <= 1e-12),
+    leading_positive = if (any(v > 0)) max(v) else NA_real_,
+    leading_negative = if (any(v < 0)) min(v) else NA_real_,
+    positive_top2_CPVE = cp_two(v, "positive"), negative_top2_CPVE = cp_two(v, "negative"))
+}
+univariate_summary <- do.call(rbind, univariate_rows)
+knitr::kable(univariate_summary, digits = 4, caption = "Separate fasPCA spectra by indicator")
+```
+
+# Spatial scores and functional loadings
+
+The second positive mfasPCA component is described by its regional scores and
+variable-specific functional loadings. The integrated squared loading shares
+are calculated using trapezoidal quadrature on the fitted grid. Scores are
+centred for regional interpretation only; this does not change the fitted
+spatial eigenanalysis.
+
+```{r component_loadings}
+pc2 <- extract_pc2(CM, weight, XS, years, regions, indicator_names)
+# The sign of a component is arbitrary. For W8, use positive integrated
+# forestry loading as the display orientation used in the article.
+display_sign <- 1
+if (weight == 8L) {
+  forestry <- pc2$loadings[pc2$loadings$variable == 6L, ]
+  integral <- sum(trapezoid_weights(forestry$grid_index) * forestry$native_loading)
+  if (abs(integral) <= 1e-12) stop("The W8 PC2 display orientation is indeterminate.")
+  display_sign <- sign(integral)
+}
+pc2$display_sign <- display_sign
+pc2$scores$display_score <- display_sign * pc2$scores$centered_score
+pc2$loadings$display_loading <- display_sign * pc2$loadings$native_loading
+loading_shares <- pc2$shares[, c("variable", "indicator", "p_j", "q_j2_percent")]
+knitr::kable(loading_shares, digits = 4,
+             caption = "Second positive component: indicator loading shares")
+
+# Use the four largest integrated squared loading shares for the display.
+leading_loadings <- pc2$loadings[pc2$loadings$variable %in% pc2$top_four, ]
+leading_loadings$indicator <- factor(leading_loadings$variable,
+  levels = pc2$top_four, labels = short_names[pc2$top_four])
+loading_plot <- ggplot(leading_loadings,
+    aes(year, display_loading, colour = indicator, linetype = indicator)) +
+  geom_hline(yintercept = 0, colour = "grey65", linewidth = 0.3) +
+  geom_line(linewidth = 0.7) +
+  scale_x_continuous(breaks = c(2002, 2006, 2010, 2014, 2018)) +
+  labs(x = "Year", y = "Loading", colour = NULL, linetype = NULL) +
+  theme_bw(base_size = 11) + theme(legend.position = "bottom")
+print(loading_plot)
+knitr::kable(pc2$scores[, c("region", "display_score")], digits = 4,
+             caption = "Centred regional scores in the displayed orientation")
+```
+
+## Regional comparison with the joint component
+
+For the two largest loading shares under the selected weight, orient the leading
+positive univariate loading to have a positive trapezoidal inner product with
+its corresponding displayed joint loading. Apply the same sign to its centred
+regional scores. An inner product of absolute magnitude at most $10^{-12}$ is
+indeterminate. This alignment is solely for interpretation and does not modify
+either fitted model. For W8 the comparison concerns population density and
+forestry and logging.
+
+```{r regional_comparison}
+regional_comparison <- data.frame(region = regions, joint_PC2 = pc2$scores$display_score)
+regional_extremes <- function(values, label) {
+  data.frame(analysis = label,
+    highest = paste(regions[head(order(-values, regions), 2L)], collapse = "; "),
+    lowest = paste(regions[head(order(values, regions), 2L)], collapse = "; "))
+}
+extremes <- regional_extremes(regional_comparison$joint_PC2, "Joint positive PC2")
+alignment_rows <- list()
+for (j in head(pc2$ranked, 2L)) {
+  fit_j <- univariate_fits[[j]]
+  index <- pick_indices(fit_j$values, "plus", K = 1L)
+  if (!length(index)) {
+    alignment_rows[[as.character(j)]] <- data.frame(variable = j,
+      univariate_eigen_index = NA_integer_, univariate_eigenvalue = NA_real_,
+      inner_product = NA_real_, display_sign = NA_real_, status = "No positive component")
+    next
+  }
+  joint <- pc2$loadings[pc2$loadings$variable == j, ]
+  inner <- sum(trapezoid_weights(joint$grid_index) * joint$display_loading *
+                 as.numeric(fit_j$functions[[1L]]@X[index, ]))
+  flip <- if (abs(inner) <= 1e-12) NA_real_ else sign(inner)
+  alignment_rows[[as.character(j)]] <- data.frame(variable = j,
+    univariate_eigen_index = index, univariate_eigenvalue = fit_j$values[index],
+    inner_product = inner, display_sign = flip,
+    status = if (is.na(flip)) "Indeterminate" else "Aligned")
+  if (is.na(flip)) next
+  native <- as.numeric(fit_j$scores[, index])
+  aligned <- flip * (native - mean(native))
+  regional_comparison[[paste0("indicator_", j)]] <- aligned
+  extremes <- rbind(extremes, regional_extremes(aligned,
+    paste("Separate fasPCA:", short_names[j])))
+}
+sign_alignment <- do.call(rbind, alignment_rows)
+knitr::kable(sign_alignment, digits = 6, caption = "Univariate loading sign alignment")
+knitr::kable(extremes, caption = "Highest and lowest centred regional scores")
+```
+
+# Centred functional Moran's I
+
+The multivariate statistic summarises within-indicator spatial association
+across all twelve indicators. The bivariate statistic relates population-density
+deviations to spatially weighted forestry-and-logging deviations in neighbouring
+regions (ordered pair 1 to 6). The same pair and centring convention are used for
+all weight constructions and methods.
+
+The observed range-scaled curves and complete retained preliminary fitted
+representations are centred across regions separately for each indicator and
+year. The observed curves are a descriptive reference, not latent truth. RMSE
+is calculated across the 17 observed years. These are descriptive profiles,
+not pointwise significance tests or comparisons of truncated spatial reconstructions.
+
+```{r centred_moran, fig.width=9, fig.height=4.2}
+moran <- plm_compare_weights(XS = XS,
+  mfaspca_fits = setNames(list(CM), weight_tag),
+  weights = setNames(list(W), weight_tag), A = A, years = years,
+  region_names = regions, weight_labels = weight_label,
+  indicator_names = indicator_names, pair = moran_pair,
+  K_stpca = K_fourier, keep_reconstructions = TRUE)
+print(plm_plot_comparison(moran))
+knitr::kable(moran$summary[, c("method", "preliminary_coordinates",
+  "mv_RMSE_observed", "bv_RMSE_observed", "defined_mv_years", "defined_bv_years")],
+  digits = 4, caption = "Moran-profile discrepancies from the observed reference")
+```
+
+# Saved results and computational environment
+
+The fitted objects, permutation results, numerical summaries, centred Moran
+curves and component display data are saved for the selected weight. The saved
+values are not rounded to the display precision of the tables.
+
+```{r save_results}
+results_dir <- file.path("Results", weight_tag)
+dir.create(results_dir, recursive = TRUE, showWarnings = FALSE)
+# Save the quantities needed to construct the manuscript displays from one or more weights.
+results <- list(weight = weight, weight_label = weight_label, n_perm = n_perm,
+  seed = seed, alpha = alpha, retention = retention, nbasis = nbasis,
+  K_fourier = K_fourier, moran_pair = moran_pair,
+  RNGkind = RNGkind(), years = years, regions = regions,
+  indicator_names = indicator_names, W = W, W_row = W_row, W_sym = W_sym,
+  preliminary_dimensions = preliminary_dimensions, spectra = spectra,
+  spectral_summary = spectral_summary, baseline_summary = baseline_summary,
+  mfasPCA = CM, STPCA = list(A = A, eigen = ST), tests = list(mfasPCA = mfa_test, STPCA = st_test),
+  pc2 = pc2, loading_shares = loading_shares, moran = moran,
+  univariate_summary = univariate_summary, univariate_fits = univariate_fits,
+  sign_alignment = sign_alignment, regional_comparison = regional_comparison,
+  regional_extremes = extremes, sensitivity_summary = sensitivity_summary,
+  sensitivity_fits = sensitivity_fits[-1L], sensitivity_tests = sensitivity_tests[-1L],
+  retention_checks = retention_checks, session_info = sessionInfo())
+saveRDS(results, file.path(results_dir, "Analysis.rds"))
+writeLines(capture.output(sessionInfo()), file.path(results_dir, "Session_Info.txt"))
+```
+
+The numerical summaries and plotting data are also exported as CSV files in
+`Tables/`, and figures are saved in `Figures/` within the selected weight's
+results folder. For shared-boundary weights, the map and loading figure use
+the same orientation of the second positive component. When the supplied
+shapefile has no coordinate reference system, the map is a native-coordinate
+preview and is not ready for publication.
+
+```{r export_results, fig.width=10, fig.height=4.8}
+map_plot <- write_weight_results(results, results_dir)
+if (!is.null(map_plot)) print(map_plot)
+```
+
+```{r session_information}
+sessionInfo()
+```

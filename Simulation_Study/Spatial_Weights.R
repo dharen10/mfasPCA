@@ -393,7 +393,7 @@ e4w_load_designs <- function(geographical = integer(0), boundaries = character(0
     if (is.null(rownames(b$object))) stop(id, ": original regional labels are required.", call. = FALSE)
     design <- e4w_prepare(b$object, id, rec$T, rec$size,
       metadata = list(family = rec$family, stored_object = "standalone RDS matrix",
-        definition = "original Experiment 4 boundary input; retain independently of W8",
+        definition = "standalone original boundary input, distinct from W8",
         source = b$source, weight_construction_parameters = NULL,
         provenance_note = "The matrix carries regional labels but no geometry/constructor metadata."),
       tolerance = tolerance)

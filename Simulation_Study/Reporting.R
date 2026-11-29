@@ -200,7 +200,7 @@ extract_configuration <- function(cell) {
   J <- function(m, sg, rule) metric(m, paste0(if (sg == "positive") "Jpos_" else "Jneg_", rule))
   selected_recovery <- function(m, sg, rule) metric(m, paste0(if (sg == "positive") "Rpos_" else "Rneg_", rule))
   # Use saved full fitted/oracle curves; the 'paper' field is centred for all
-  # five Stage 2 methods because the runner explicitly requests centre = TRUE.
+  # five methods because the runner explicitly requests centre = TRUE.
   profiles <- function(m, type) {
     fits <- lapply(r, function(a) a$methods[[m]]$moran)
     for (f in fits) if (length(f$variants$paper[[type]]) != d$T || length(f$oracle[[type]]) != d$T)
@@ -471,9 +471,8 @@ box_statistics <- function(f1) {
   list(data = f1, cases = cases, summary = do.call(rbind, rows))
 }
 
-# Reuse the publication figure geometry, with dynamic groups, plotting ranges
-# and empirical summaries. The original data filters and fixed replicate count
-# are replaced by the selected run's actual coverage.
+# Draw the publication figures using the selected run's available manuscript
+# configurations, empirical summaries and data-dependent plotting ranges.
 write_figures <- function(report, outdir, dpi = 600L, font_family = "sans") {
   dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
   files <- list()

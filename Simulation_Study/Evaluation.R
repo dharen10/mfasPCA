@@ -359,7 +359,7 @@ e4u_run <- function(fits, dat, design, helper, controls = e4u_controls(), force 
   warnings <- character()
   existing <- tryCatch(e4u_existing(fits, dat, controls), error = function(e) e)
   answer <- list(schema = "experiment4_univariate_v1", controls = controls,
-    label = "Variable-wise d=1 version of the Experiment 4 implementation",
+    label = "Variable-wise d=1 analysis using the joint fit's preliminary blocks",
     existing_status = if (inherits(existing, "error")) "failed" else "success",
     common_recovery = if (inherits(existing, "error")) data.frame() else existing)
   if (inherits(existing, "error")) answer$existing_error <- conditionMessage(existing)

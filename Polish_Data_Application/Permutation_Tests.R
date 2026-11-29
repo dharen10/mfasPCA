@@ -220,8 +220,7 @@ draw_perms <- function(n, nperm = 199, seed = NULL, region_ids = NULL) {
   centering <- .rt_centering(X)
   if (require_centered && !centering$verified)
     stop("STPCA A is not numerically column-centred. Supply the original centred A; it will not be changed here.")
-  # mfasPCA: retain the existing absolute epsilon, rather than silently changing
-  # its established numerical convention to the new STPCA convention.
+  # mfasPCA uses the supplied absolute numerical-zero tolerance.
   if (method == "mfasPCA") {
     .rt_scalar(zero_eps, "zero_eps", 0)
     tau <- zero_eps
@@ -312,7 +311,7 @@ draw_perms <- function(n, nperm = 199, seed = NULL, region_ids = NULL) {
 
 # Complete-tail permutation tests with Holm (per sign).
 # All tails include the remaining same-sign spectrum, including small values.
-# This private helper now receives full side statistics and eligible indices.
+# This helper receives full side statistics and eligible indices.
 .complete_tail_tests <- function(side_statistics, indices, side, alpha = 0.05) {
   r <- length(indices)
   if (!r) return(.rt_empty_tail())

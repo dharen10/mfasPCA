@@ -1,5 +1,4 @@
 # Spatial-functional estimation functions used in the simulation study.
-# Extracted from Function_sim_spatial_20_5_26(20261031-233011).R.
 # The PACE routines are adapted from the MFPCA package and fpca.sc in refund.
 # References: Happ (2021, MFPCA package); Di et al. (2009, Annals of Applied
 # Statistics, 3, 458–488); Yao, Müller and Wang (2005, JASA, 100, 577–590).

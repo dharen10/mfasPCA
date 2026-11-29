@@ -1,7 +1,6 @@
 # Multivariate functional areal spatial principal component analysis (mfasPCA).
 # PACE-based preliminary estimation is adapted from the MFPCA package;
 # see Yao, Müller and Wang (2005) and Ramsay and Silverman (2005), Chapter 8.
-# The estimator below is taken from Functions_2026_AUTHORITATIVE.R.
 # W is symmetrised and globally normalised before the preliminary fits.
 # The fitted reference is estimated from WY, not the regional mean of Y.
 
@@ -53,7 +52,6 @@ library(MFPCA)
   npc.0 = matrix(mgcv::predict.gam(mgcv::gam(as.vector(G.0)~te(row.vec, col.vec, k = nbasis), weights = cov.weights),
                                    newdata = data.frame(row.vec = row.vec, col.vec = col.vec)), D, D)
   npc.0 = (npc.0 + t(npc.0))/2
-  # no extra-option (useSymm) as in fpca.sc-method
   if (makePD) { # see fpca.sc
     npc.0 <- {
       tmp <- Matrix::nearPD(npc.0, corr = FALSE, keepDiag = FALSE,
@@ -73,7 +71,7 @@ library(MFPCA)
   
   npc = ifelse(is.null(npc), min(which(cumsum(evalues)/sum(evalues) > pve)), npc)
   efunctions = matrix(Winvsqrt%*%eigen(V, symmetric = TRUE)$vectors[, seq(len = npc)], nrow = D, ncol = npc)
-  evalues = eigen(V, symmetric = TRUE, only.values = TRUE)$values[seq_len(npc)]  # use correct matrix for eigenvalue problem
+  evalues = eigen(V, symmetric = TRUE, only.values = TRUE)$values[seq_len(npc)]
   cov.hat = efunctions %*% tcrossprod(diag(evalues, nrow = npc, ncol = npc), efunctions)
   ### numerical integration for estimation of sigma2
   T.len <- X[D] - X[1] # total interval length
@@ -82,7 +80,7 @@ library(MFPCA)
   DIAG = (diag.G0 - diag(cov.hat))[T1.min :T1.max] # function values
   # weights
   w <- funData::.intWeights(X[T1.min:T1.max], method = "trapezoidal")
-  sigma2 <- max(1/(X[T1.max]-X[T1.min]) * sum(DIAG*w, na.rm = TRUE), 0) #max(1/T.len * sum(DIAG*w), 0)
+  sigma2 <- max(1/(X[T1.max]-X[T1.min]) * sum(DIAG*w, na.rm = TRUE), 0)
   ####
   D.inv = diag(1/evalues, nrow = npc, ncol = npc)
   Z = efunctions
@@ -102,17 +100,18 @@ library(MFPCA)
     fit[i.subj, ] = t(as.matrix(mu)) + tcrossprod(scores[i.subj, ], efunctions)
   }
   ret.objects = c("fit", "scores", "mu", "efunctions", "evalues",
-                  "npc", "sigma2") # add sigma2 to output
+                  "npc", "sigma2")
   ret = lapply(seq_len(length(ret.objects)), function(u) get(ret.objects[u]))
   names(ret) = ret.objects
   ret$estVar <- diag(cov.hat)
   return(ret)
 }
 
-#' Univariate spatial functional principal component analysis by smoothed covariance
+#' Preliminary univariate representation from smoothed reference-centred second moments
 #' 
-#' This function calculates a univariate functional principal components 
-#' analysis by smoothed covariance based on code from PACE (package MFPCA). 
+#' This function estimates preliminary eigenfunctions and regularised scores
+#' from smoothed second moments about the fitted weight-dependent reference,
+#' using PACE-based code adapted from the MFPCA package.
 #' This function works only for univariate functional data observed on one-dimensional domains.
 #'
 #' funDataObject:  An object of class funData or irregFunData 
@@ -175,7 +174,7 @@ PACE_S <- function(funDataObject,W, predData = NULL, nbasis = 10, pve = 0.99, np
 # Joint spatial eigenanalysis of the stacked preliminary scores.
 mfasPCA <- function(mData,W,J,fit = TRUE) 
 {
-  # number of components
+  # number of functional variables
   p <- length(mData)
   # number of observations
   N <- nObs(mData)
@@ -204,11 +203,11 @@ mfasPCA <- function(mData,W,J,fit = TRUE)
   Pmax <- vapply(mylist, function(x){dim(x)[2]}, FUN.VALUE = 0)
   
   
-  # calculation of mean function
+  # Assemble the fitted reference functions across variables.
   
   m <- multiFunData(do.call("list", moy))
   
-  # Multivariate FPCA
+  # Spatial eigenanalysis of the stacked preliminary scores.
   if(J > sum(Pmax)) ###
   {
     J <- sum(Pmax)###
@@ -219,7 +218,7 @@ mfasPCA <- function(mData,W,J,fit = TRUE)
   Z <- t(Xi)%*%W%*%Xi
   
   
-  e <- eigen(Z)                     # calculation of PCA on scores
+  e <- eigen(Z)                     # spatial eigendecomposition of Z
   
   values <- Re(e$values[seq_len(J)])
   vectors <- Re(e$vectors[,seq_len(J)])

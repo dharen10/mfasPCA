@@ -177,7 +177,7 @@ e4f_fit_all <- function(dat, design, helper, eta = 0.99, kmax_bic = 15L) {
   T <- length(dat$t); d <- length(dat$Y)
   if (!T %in% c(17L, 101L) || T != design$T || d != 10L ||
       any(vapply(dat$Y, function(M) !identical(dim(M), c(as.integer(design$n), as.integer(T))) ||
-                   any(!is.finite(M)), logical(1)))) stop("Unexpected Experiment 4 data dimensions")
+                   any(!is.finite(M)), logical(1)))) stop("Unexpected simulation data dimensions")
   grid <- if (T == 101) c(3, 5, 7, 9, 11, 15, 21) else c(3, 5, 7, 9, 11)
   Kfix <- if (T == 101) 15 else 9
   W <- design$W_sym
